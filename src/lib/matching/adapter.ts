@@ -407,19 +407,27 @@ export function computeDisplayMatch(me: AdapterInput, other: AdapterInput): Disp
 }
 
 /**
- * "Découvrir" list: every member who passes the real deal-breakers, sorted by
- * compatibility percentage (highest first) — no longer only those above 70 %,
- * which left many members with very few profiles, sometimes none. Members whose
- * percentage can't be computed yet (questionnaire not filled in, on either side)
- * are kept at the end instead of being hidden. `minScore` still allows a stricter
- * list if needed.
+ * True when the member's OWN answer rules them out against everyone: "Non, mais en
+ * recherche" / "Autre" to the Christian question fails the is_christian hard filter
+ * whoever the candidate is. "Découvrir" uses it to explain an empty list instead of
+ * inviting them to bring friends.
  */
+export function isSelfExcludedByFaith(me: AdapterInput): boolean {
+  return !toEdenProfile(me).questionnaire.spiritual.is_christian;
+}
+
 /** Strict reciprocal visibility rule: 60% included, all lower scores excluded. */
 export function isVisibleMatch(me: AdapterInput, other: AdapterInput) {
   const result = computeDisplayMatch(me, other);
   return result.score !== null && result.score >= MIN_VISIBLE_MATCH_SCORE;
 }
 
+/**
+ * "Découvrir" list: only members who pass the hard filters (gender, faith, children,
+ * age) AND reach MIN_VISIBLE_MATCH_SCORE, sorted by compatibility (highest first).
+ * Members whose percentage can't be computed yet (questionnaire not filled in, on
+ * either side) are hidden. `minScore` can only make the list stricter.
+ */
 export function filterAndRankByReciprocalMatch<T extends AdapterInput>(
   me: AdapterInput,
   members: T[],

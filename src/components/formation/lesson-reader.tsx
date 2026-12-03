@@ -82,7 +82,7 @@ export function Blocks({ blocks }: { blocks: LessonBlock[] }) {
                 <table className="w-full border-collapse text-[15px] leading-snug">
                   <thead>
                     <tr className="bg-primary/[0.08] text-left">
-                      {b.head.map((h, j) => <th key={j} scope="col" className="px-4 py-3 text-[12px] font-bold uppercase tracking-[0.12em] text-primary">{h}</th>)}
+                      {b.head.map((h, j) => <th key={j} scope="col" className="px-4 py-3 text-[12px] font-bold uppercase tracking-[0.12em] text-primary"><Words text={h} /></th>)}
                     </tr>
                   </thead>
                   <tbody>
@@ -90,7 +90,7 @@ export function Blocks({ blocks }: { blocks: LessonBlock[] }) {
                       <tr key={r} className="border-t border-border bg-card align-top">
                         {row.map((cell, c) => (
                           c === 0
-                            ? <th key={c} scope="row" className="px-4 py-3.5 text-left font-semibold text-foreground whitespace-nowrap">{cell}</th>
+                            ? <th key={c} scope="row" className="px-4 py-3.5 text-left font-semibold text-foreground whitespace-nowrap"><Words text={cell} /></th>
                             : <td key={c} className="px-4 py-3.5 text-[#3F4A43]"><RichText text={cell} /></td>
                         ))}
                       </tr>
@@ -102,10 +102,10 @@ export function Blocks({ blocks }: { blocks: LessonBlock[] }) {
                 <div className="sm:hidden space-y-3">
                   {b.rows.map((row, r) => (
                     <div key={r} className="rounded-2xl border border-border bg-card px-4 py-3.5 text-[15px] leading-snug">
-                      <p className="font-semibold text-foreground">{row[0]}</p>
+                      <p className="font-semibold text-foreground"><Words text={row[0]} /></p>
                       {row.slice(1).map((cell, c) => (
                         <p key={c} className="mt-2 text-[#3F4A43]">
-                          <span className="block text-[11px] font-bold uppercase tracking-[0.12em] text-primary mb-0.5">{b.head[c + 1]}</span>
+                          <span className="block text-[11px] font-bold uppercase tracking-[0.12em] text-primary mb-0.5"><Words text={b.head[c + 1]} /></span>
                           <RichText text={cell} />
                         </p>
                       ))}

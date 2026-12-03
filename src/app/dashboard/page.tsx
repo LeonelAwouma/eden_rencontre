@@ -43,7 +43,8 @@ import { getValue } from "@/lib/values";
 import { displayedMarriageVision, pendingLegacyValues, type LegacyColumns } from "@/lib/onboarding-legacy";
 import { marriageVisionLabel } from "@/lib/questionnaire-choices";
 import { LegacyAnswersNotice } from "@/components/questionnaire/legacy-answers-notice";
-import { computeDisplayMatch, filterAndRankByReciprocalMatch } from "@/lib/matching/adapter";
+import { computeDisplayMatch, filterAndRankByReciprocalMatch, isSelfExcludedByFaith } from "@/lib/matching/adapter";
+import { MIN_VISIBLE_MATCH_SCORE } from "@/lib/matching/config";
 import { getMyOnboarding, getQuestionnaires, completeOnboarding, applyAnswer, isFieldVisible, describeMissingQuestions, fieldChoices, answerLabel, toggleMultiValue, type Questionnaire, type Field, type SupportedLocale } from "@/lib/onboarding";
 import { supabase } from "@/lib/supabase";
 import {
@@ -2149,7 +2150,19 @@ export default function DashboardPage() {
                 <p className="text-sm" style={{ color: "#777777" }}>{t("dashboard.loadingMembers")}</p>
               </div>
             ) : shown.length === 0 ? (
-              <EmptyState icon={Search} title={t("dashboard.noProfilesFound")} text={t("dashboard.inviteLovedOnes")} cta={t("dashboard.explore")} />
+              // Liste vide : on dit pourquoi. Recherche/filtre → les effacer ; réponse « pas chrétien(ne) »
+              // au questionnaire → éliminatoire face à tous (règle maintenue), on l'explique ; sinon aucun
+              // profil n'atteint encore le seuil de compatibilité.
+              baseList.length > 0 && (q || discoverFilter !== "all") ? (
+                <EmptyState icon={Search} title={t("dashboard.discoverFilteredTitle")} text={t("dashboard.discoverFilteredText")}
+                  cta={t("dashboard.discoverClearFilters")} onClick={() => { setDiscoverSearch(""); setDiscoverFilter("all"); }} />
+              ) : user && isSelfExcludedByFaith({ ...user, questionnaire: questionnaireAnswers }) ? (
+                <EmptyState icon={Search} title={t("dashboard.discoverFaithTitle")} text={t("dashboard.discoverFaithText")}
+                  cta={t("dashboard.discoverFaithCta")} onClick={() => { setActiveTab("Profil"); setExpandedQuestionnaire("q2"); }} />
+              ) : (
+                <EmptyState icon={Search} title={t("dashboard.discoverEmptyTitle")} text={t("dashboard.discoverEmptyText", { pct: MIN_VISIBLE_MATCH_SCORE })}
+                  cta={t("dashboard.discoverEmptyCta")} onClick={() => router.push("/dashboard/parrainage")} />
+              )
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
                 {shown.map((m, i) => {
