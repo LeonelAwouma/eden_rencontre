@@ -5,7 +5,8 @@
 
 import { supabase } from "./supabase";
 import { loginIdentifierToEmail, realEmailOrNull } from "./phone-identity";
-import { isRegistrationComplete } from "./registration-rules";
+import { isAdultBirthDate, isRegistrationComplete, missingProfileDetails, type MissingProfileDetail } from "./registration-rules";
+import { MARRIAGE_VISION_IDS, MARRIAGE_VISION_MAX, MARRIAGE_VISION_MIN } from "./questionnaire-choices";
 import { performLogout, type LogoutOutcomeFacts } from "./logout-flow";
 import { browserLogoutDeps } from "./logout-browser";
 
@@ -284,6 +285,8 @@ export async function getMyAccountStatus(): Promise<{
   status: AccountStatus; email: string; profileComplete: boolean; pseudo: string | null; sessionPseudo: string | null;
   /** Numéro de téléphone renseigné (demandé à l'inscription depuis le 2026-10-02 ; les anciens membres le complètent à l'entrée). */
   hasPhone: boolean; country: string | null; isCoach: boolean;
+  /** Date de naissance, situation, valeurs, photo de profil : demandées à l'entrée s'il en manque (MemberGate). */
+  missingDetails: MissingProfileDetail[];
 } | null> {
   let user: EdenUser | null;
   if (supabase) {
@@ -306,12 +309,15 @@ export async function getMyAccountStatus(): Promise<{
   const email = user.email || "";
   // Repli localStorage (sans Supabase) : pas de validation admin possible.
   const sessionPseudo = user.pseudo?.trim() || null;
-  if (!supabase || !user.id) return { status: "approved", email, profileComplete: true, pseudo: sessionPseudo, sessionPseudo, hasPhone: true, country: null, isCoach: false };
-  const [{ data, error }, phoneRes] = await Promise.all([
-    supabase.from("profiles").select("status, gender, country, city, pseudo, account_type").eq("id", user.id).maybeSingle(),
+  if (!supabase || !user.id) return { status: "approved", email, profileComplete: true, pseudo: sessionPseudo, sessionPseudo, hasPhone: true, country: null, isCoach: false, missingDetails: [] };
+  const [{ data, error }, phoneRes, noPhotoRes] = await Promise.all([
+    supabase.from("profiles").select("status, gender, country, city, pseudo, account_type, birth_date, civil_status, marriage_vision").eq("id", user.id).maybeSingle(),
     // Lu à part : sans la colonne (migration 20261002_profiles_phone.sql non exécutée),
     // on ne bloque personne et le reste du statut reste lisible.
     supabase.from("profiles").select("phone").eq("id", user.id).maybeSingle(),
+    // Photos : on demande seulement s'il n'y en a aucune, sans les télécharger
+    // (d'anciennes photos en base64 pèsent plus d'un Mo, lues à chaque page).
+    supabase.from("profiles").select("id").eq("id", user.id).or("profile_photos.is.null,profile_photos.eq.{}").maybeSingle(),
   ]);
   if (error) {
     // Ne JAMAIS conclure « en attente » sur une erreur : un compte approuvé dont
@@ -331,7 +337,10 @@ export async function getMyAccountStatus(): Promise<{
   const profileComplete = isRegistrationComplete(d);
   // Pseudo public : celui du profil (lu par l'admin et les membres), pas celui de la session.
   const pseudo = typeof d?.pseudo === "string" && d.pseudo.trim() ? d.pseudo.trim() : null;
-  return { status, email, profileComplete, pseudo, sessionPseudo, hasPhone, country: d?.country || null, isCoach: d?.account_type === "coach" };
+  // Lecture des photos impossible : on ne bloque personne (même règle que le téléphone).
+  const hasProfilePhoto = noPhotoRes.error ? true : !noPhotoRes.data;
+  const missingDetails = missingProfileDetails(d, hasProfilePhoto);
+  return { status, email, profileComplete, pseudo, sessionPseudo, hasPhone, country: d?.country || null, isCoach: d?.account_type === "coach", missingDetails };
 }
 
 /** Lit un cookie non httpOnly côté client (ex. eden_ref, posé par /r/[code]). */
@@ -414,6 +423,39 @@ export async function saveMyPhone(phone: string | null): Promise<{ ok: boolean; 
   if (!id) return { ok: false, error: "Session expirée. Veuillez vous reconnecter." };
   const { error } = await supabase.from("profiles").update({ phone, updated_at: new Date().toISOString() }).eq("id", id);
   if (error) return { ok: false, error: "Impossible d'enregistrer le numéro. Réessayez." };
+  return { ok: true };
+}
+
+/**
+ * Date de naissance, situation et valeurs du membre connecté, saisies dans la
+ * fenêtre « Complétez votre profil » (MemberGate). Seuls les champs fournis
+ * sont écrits ; mêmes règles qu'à l'inscription.
+ */
+export async function saveMyProfileDetails(details: { birthDate?: string; civilStatus?: string; marriageVision?: string[] }): Promise<{ ok: boolean; error?: string }> {
+  const update: Record<string, unknown> = {};
+  if (details.birthDate !== undefined) {
+    if (!isAdultBirthDate(details.birthDate)) return { ok: false, error: "Date de naissance invalide (18 ans minimum)." };
+    update.birth_date = details.birthDate;
+  }
+  if (details.civilStatus !== undefined) {
+    const c = details.civilStatus.trim();
+    if (c.length < 2 || c.length > 40 || /[<>"]/.test(c)) return { ok: false, error: "Situation invalide." };
+    update.civil_status = c;
+  }
+  if (details.marriageVision !== undefined) {
+    const ids = [...new Set(details.marriageVision)];
+    if (ids.length < MARRIAGE_VISION_MIN || ids.length > MARRIAGE_VISION_MAX || !ids.every((id) => MARRIAGE_VISION_IDS.includes(id))) {
+      return { ok: false, error: `Choisissez de ${MARRIAGE_VISION_MIN} à ${MARRIAGE_VISION_MAX} valeurs.` };
+    }
+    update.marriage_vision = ids;
+  }
+  if (Object.keys(update).length === 0) return { ok: true };
+  if (!supabase) return { ok: true };
+  const { data: auth } = await supabase.auth.getUser();
+  const id = auth.user?.id;
+  if (!id) return { ok: false, error: "Session expirée. Veuillez vous reconnecter." };
+  const { error } = await supabase.from("profiles").update({ ...update, updated_at: new Date().toISOString() }).eq("id", id);
+  if (error) return { ok: false, error: "Impossible d'enregistrer vos informations. Réessayez." };
   return { ok: true };
 }
 

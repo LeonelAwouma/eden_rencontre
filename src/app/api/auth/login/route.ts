@@ -5,6 +5,7 @@ import { checkRateLimit, recordRateLimit } from "@/lib/otp";
 import { clientIp } from "@/lib/api-auth";
 import { isSyntheticEmail, loginIdentifierToEmail, normalizePhone, realEmailOrNull } from "@/lib/phone-identity";
 import { resolveAuthEmailForPhone } from "@/lib/coach/auth-email";
+import { evaluateCompletion, readCompletionProfile } from "@/lib/registration-completion-server";
 
 // Échecs tolérés sur 15 minutes avant blocage temporaire : par compte visé
 // (essais de mots de passe sur une adresse) et par adresse IP (essais en masse).
@@ -171,12 +172,25 @@ export async function POST(request: NextRequest) {
     }
 
     if (status === "pending") {
+      // Inscription pas terminée (fiche absente, informations obligatoires, selfie ou charte
+      // manquants) : la page de connexion l'envoie compléter son profil au lieu de la page
+      // d'attente. Aucun accès membre n'est accordé ici : la session serveur est fermée
+      // comme pour tout compte en attente. Jamais pour un coach.
+      let needsCompletion = false;
+      if (!isCoachAccount) {
+        try {
+          needsCompletion = evaluateCompletion(await readCompletionProfile(db, userId)).needsCompletion;
+        } catch {
+          // Lecture impossible : parcours d'attente habituel (la page d'attente revérifie).
+        }
+      }
       if (accessToken) {
         try { await db.auth.admin.signOut(accessToken); } catch { /* best effort */ }
       }
       return NextResponse.json(
         {
           error: "pending",
+          needsCompletion,
           message: phoneLogin
             ? "Votre compte est en cours de validation par l'administration. Revenez vous connecter un peu plus tard."
             : "Votre compte est en cours de validation. Vous recevrez un email une fois approuvé.",

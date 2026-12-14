@@ -16,6 +16,27 @@ export function isRegistrationComplete(p: { gender?: unknown; country?: unknown;
 }
 
 /**
+ * Informations de profil réclamées à l'entrée de l'espace membre (MemberGate),
+ * dans une seule fenêtre, quand elles manquent : comptes créés par l'admin
+ * depuis une fiche incomplète, inscriptions anciennes. Le pseudonyme et le
+ * téléphone sont gérés à part (getMyAccountStatus) ; genre, pays et ville
+ * renvoient vers tout le formulaire (isRegistrationComplete).
+ */
+export type MissingProfileDetail = "birthDate" | "civilStatus" | "marriageVision" | "photo";
+
+export function missingProfileDetails(
+  p: { birth_date?: unknown; civil_status?: unknown; marriage_vision?: unknown } | null | undefined,
+  hasProfilePhoto: boolean,
+): MissingProfileDetail[] {
+  const missing: MissingProfileDetail[] = [];
+  if (!isRealBirthDateIso(typeof p?.birth_date === "string" ? p.birth_date.slice(0, 10) : null)) missing.push("birthDate");
+  if (!(typeof p?.civil_status === "string" && p.civil_status.trim())) missing.push("civilStatus");
+  if (!(Array.isArray(p?.marriage_vision) && p.marriage_vision.some((v) => typeof v === "string" && v.trim()))) missing.push("marriageVision");
+  if (!hasProfilePhoto) missing.push("photo");
+  return missing;
+}
+
+/**
  * Vrai si `iso` est une date calendaire réelle au format AAAA-MM-JJ (rejette les
  * dates impossibles comme 2023-02-30 ; gère nativement les années bissextiles via
  * le round-trip Date → ISO). Ne dit rien sur l'âge — voir `isAdultBirthDate`.

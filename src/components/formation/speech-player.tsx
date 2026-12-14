@@ -59,12 +59,24 @@ export function SpeechPlayer({ src, transcriptSrc, summary = false, rootRef, tit
   const [follow, setFollowState] = useState(true);
   const [synced, setSynced] = useState<boolean | null>(null); // null = en préparation
   const [failed, setFailed] = useState(false);
+  const [wide, setWide] = useState<boolean | null>(null);
+
+  // Certains blocs existent en deux versions (tableau sur grand écran, cartes sur mobile) : seuls les mots
+  // de la version affichée sont alignés ; on recalcule quand l'écran change de disposition.
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 640px)");
+    const update = () => setWide(mq.matches);
+    update();
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
 
   const setFollow = useCallback((v: boolean) => { followRef.current = v; setFollowState(v); }, []);
 
   /** Garde le mot prononcé dans la bande visible de l'écran. */
   const reveal = useCallback((el: HTMLElement) => {
     const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return; // mot d'une version masquée (tableau / cartes) : rien à montrer
     if (r.top >= VISIBLE_TOP && r.bottom <= window.innerHeight - VISIBLE_BOTTOM) return;
     window.scrollTo({ top: window.scrollY + r.top - window.innerHeight * 0.36, behavior: "smooth" });
   }, []);
@@ -94,6 +106,7 @@ export function SpeechPlayer({ src, transcriptSrc, summary = false, rootRef, tit
   useEffect(() => {
     let cancelled = false;
     if (!transcriptSrc) { setSynced(false); return; }
+    if (wide === null) return;
     setSynced(null);
     (async () => {
       try {
@@ -101,7 +114,8 @@ export function SpeechPlayer({ src, transcriptSrc, summary = false, rootRef, tit
         if (!res.ok) throw new Error(`transcription ${res.status}`);
         const transcript: SpeechTranscript = await res.json();
         if (cancelled) return;
-        const spans = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(`.${SPEECH_WORD_CLASS}`) ?? []);
+        const spans = Array.from(rootRef.current?.querySelectorAll<HTMLElement>(`.${SPEECH_WORD_CLASS}`) ?? [])
+          .filter((s) => s.getClientRects().length > 0);
         if (!spans.length) throw new Error("aucun mot à surligner");
         const { starts, matched, total } = alignSpeech(spans.map((s) => s.textContent || ""), transcript);
         spansRef.current = spans;
@@ -114,7 +128,7 @@ export function SpeechPlayer({ src, transcriptSrc, summary = false, rootRef, tit
       }
     })();
     return () => { cancelled = true; clearHighlight(); spansRef.current = []; startsRef.current = []; };
-  }, [transcriptSrc, rootRef, clearHighlight]);
+  }, [transcriptSrc, rootRef, clearHighlight, wide]);
 
   // État de l'élément audio.
   useEffect(() => {

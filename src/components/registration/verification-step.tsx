@@ -43,6 +43,7 @@ export function RegistrationVerificationStep({
   onComplete,
   creating,
   createError,
+  completeLabelKey = "registrationV2.finishButton",
 }: {
   gender: string;
   charterAuthorizeVerification: boolean;
@@ -61,6 +62,8 @@ export function RegistrationVerificationStep({
   onComplete: () => void;
   creating: boolean;
   createError: string | null;
+  /** Libellé du dernier bouton (complétion : il mène au récapitulatif au lieu d'enregistrer). */
+  completeLabelKey?: string;
 }) {
   const { t } = useI18n();
   const [subStep, setSubStep] = useState<0 | 1 | 2 | 3>(0);
@@ -377,7 +380,7 @@ export function RegistrationVerificationStep({
                 {t("register.creatingProfile")}
               </span>
             ) : (
-              <>{t("registrationV2.finishButton")} <Heart className="w-6 h-6 fill-primary-foreground" /></>
+              <>{t(completeLabelKey)} <Heart className="w-6 h-6 fill-primary-foreground" /></>
             )}
           </Button>
         </div>

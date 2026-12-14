@@ -32,6 +32,7 @@ const lecon21: Lesson = {
   image: { src: POSTERS["2-1"].src, card: card("lecon-2-1"), alt: POSTERS["2-1"].alt },
   poster: POSTERS["2-1"],
   pdf: `${BASE}/pdf/lecon-2-1-se-connaitre-pour-mieux-aimer.pdf`,
+  audio: { src: `${BASE}/audio/lecon-2-1-se-connaitre-pour-mieux-aimer.mp3`, transcript: `${BASE}/audio/lecon-2-1-se-connaitre-pour-mieux-aimer.json` },
   readingMinutes: 9,
   intro: {
     heading: "Le miroir que l'on évite",
@@ -197,6 +198,7 @@ const lecon22: Lesson = {
   image: { src: PILLAR_2_POSTER.src, card: card("lecon-2-2"), alt: "Le chemin de la guérison intérieure : des chaînes brisées, un cœur réparé et une femme qui se regarde avec paix dans un miroir." },
   poster: PILLAR_2_POSTER,
   pdf: `${BASE}/pdf/lecon-2-2-identifier-et-guerir-ses-blessures.pdf`,
+  audio: { src: `${BASE}/audio/lecon-2-2-identifier-et-guerir-ses-blessures.mp3`, transcript: `${BASE}/audio/lecon-2-2-identifier-et-guerir-ses-blessures.json` },
   readingMinutes: 12,
   intro: {
     heading: "Ce que tu portes sans le savoir",

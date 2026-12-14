@@ -3,6 +3,7 @@
 import { useMemo, useState } from "react";
 import { useFormProgress } from "@/hooks/use-form-progress";
 import { INITIAL_REGISTRATION_FORM_DATA, type RegistrationFormData } from "@/components/registration/types";
+import { mergePrefillWithDraft } from "@/lib/registration-completion";
 
 /**
  * État commun aux 3 étapes, partagé par le parcours classique et Google.
@@ -40,7 +41,9 @@ export function useRegistrationForm({ draftKey, totalSteps, passwordStep }: {
     snapshot: progressSnapshot,
     heavyKeys: ["photo", "publicAvatar", "selfieDataUri"],
     onRestore: (saved) => {
-      if (saved.formData) setFormData((prev) => ({ ...prev, ...saved.formData, password: "" }));
+      // Le brouillon l'emporte, sauf ses valeurs vides : il n'efface jamais une information
+      // déjà connue (préremplissage du parcours de complétion). Le mot de passe n'est jamais repris.
+      if (saved.formData) setFormData((prev) => ({ ...mergePrefillWithDraft(prev, saved.formData as Partial<RegistrationFormData>), password: "" }));
       if (typeof saved.photo === "string") setPhoto(saved.photo);
       if (typeof saved.publicAvatar === "string") setPublicAvatar(saved.publicAvatar);
       if (typeof saved.selfieDataUri === "string") setSelfieDataUri(saved.selfieDataUri);

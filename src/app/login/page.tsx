@@ -111,6 +111,12 @@ export default function LoginPage() {
             const { supabase } = await import("@/lib/supabase");
             await supabase?.auth.signInWithPassword({ email: loginEmail, password });
           } catch { /* non bloquant */ }
+          // Compte existant dont l'inscription n'est pas terminée (fiche absente ou incomplète) :
+          // il la complète avec ce même compte, sans en créer un second.
+          if (data.needsCompletion === true) {
+            router.push("/onboarding/complete-registration");
+            return;
+          }
           router.push(isSyntheticEmail(loginEmail) ? "/register/pending?method=phone" : `/register/pending?email=${encodeURIComponent(email)}`);
           return;
         }

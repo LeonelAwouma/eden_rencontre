@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { ImagePlus, Loader2, X } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useI18n } from "@/lib/i18n";
-import { preparePhoto } from "@/lib/image-compress";
+import { uploadMyProfilePhoto } from "@/lib/profile-photo-upload";
 
 /**
  * Galerie des photos de profil (1 à 3) — ajout des 2 photos facultatives
@@ -47,27 +47,8 @@ export function ProfilePhotoGallery({ initialCount }: { initialCount: number }) 
     setError(null);
     setUploading(true);
     try {
-      const prepared = await preparePhoto(file);
-      if (!prepared.ok) {
-        setError(t(prepared.reason === "heic" ? "camera.photoHeic" : "camera.photoUnsupported"));
-        return;
-      }
-      const headers = await authHeader();
-      const slotRes = await fetch("/api/profile/photos", { method: "POST", headers });
-      const slot = await slotRes.json();
-      if (!slotRes.ok) { setError(slot.error || t("dashboard.toastFailed")); return; }
-
-      const blob = await (await fetch(prepared.dataUrl)).blob();
-      const { error: upErr } = await (supabase!.storage.from("registration-media") as any).uploadToSignedUrl(slot.path, slot.token, blob, { contentType: "image/jpeg" });
-      if (upErr) { setError(t("dashboard.toastFailed")); return; }
-
-      const confirmRes = await fetch("/api/profile/photos", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json", ...headers },
-        body: JSON.stringify({ path: slot.path }),
-      });
-      const confirmed = await confirmRes.json();
-      if (!confirmRes.ok) { setError(confirmed.error || t("dashboard.toastFailed")); return; }
+      const res = await uploadMyProfilePhoto(file);
+      if (!res.ok) { setError(res.error || t(res.errorKey)); return; }
       await load();
     } finally {
       setUploading(false);
