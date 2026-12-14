@@ -45,14 +45,18 @@ export function RegistrationAccountStep({
   onContinue,
   authHeader,
   googleUserEmail,
+  askName = false,
 }: {
   mode: RegistrationMode;
-  formData: Pick<RegistrationFormData, "pseudo" | "email" | "password" | "signupMethod">;
+  formData: Pick<RegistrationFormData, "pseudo" | "email" | "password" | "signupMethod" | "firstName" | "lastName">;
   setFormData: (patch: Partial<RegistrationFormData>) => void;
   onContinue: () => void;
-  /** Google uniquement : `Bearer <token>` de la session en cours, pour exclure son propre pseudo de la vérification. */
+  /** Compte déjà connecté (Google, complétion) : `Bearer <token>` de la session, pour exclure son propre pseudo de la vérification. */
   authHeader?: string;
+  /** Adresse du compte déjà connecté, affichée en lecture seule. */
   googleUserEmail?: string;
+  /** Complétion : prénom et nom demandés (le compte n'a encore aucun nom). */
+  askName?: boolean;
 }) {
   const { t } = useI18n();
   const router = useRouter();
@@ -99,19 +103,47 @@ export function RegistrationAccountStep({
   const pseudoValid = isPseudoWellFormed(formData.pseudo);
   const emailValid = EMAIL_REGEX.test(formData.email);
 
-  if (mode === "google") {
-    const canContinue = pseudoValid && !pseudoTaken && !checkingPseudo;
+  // Compte déjà authentifié (Google, ou complétion d'un compte existant) : jamais de mot de passe.
+  if (mode === "google" || mode === "complete") {
+    const nameOk = !askName || (formData.firstName.trim().length >= 1 && formData.lastName.trim().length >= 1);
+    const canContinue = nameOk && pseudoValid && !pseudoTaken && !checkingPseudo;
     return (
       <div className="space-y-8">
         {googleUserEmail && (
-          <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm text-foreground/70">
-            {t("register.googleConnectedAs", { email: googleUserEmail })}
+          mode === "complete" ? (
+            <div className="space-y-2">
+              <Label htmlFor="complete-email" className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("register.emailLabel")}</Label>
+              <Input id="complete-email" type="email" value={googleUserEmail} readOnly aria-readonly
+                className="h-14 bg-foreground/[0.03] border-foreground/10 rounded-xl text-foreground/60 cursor-not-allowed" />
+              <p className="text-[11px] text-foreground/40">{t("completeProfile.emailReadOnly")}</p>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-primary/20 bg-primary/5 px-4 py-3 text-sm text-foreground/70">
+              {t("register.googleConnectedAs", { email: googleUserEmail })}
+            </div>
+          )
+        )}
+        {askName && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="space-y-2">
+              <Label htmlFor="complete-first-name" className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("register.firstNameLabel")}</Label>
+              <Input id="complete-first-name" autoFocus autoComplete="given-name" placeholder={t("register.firstNamePlaceholder")} value={formData.firstName}
+                onChange={(e) => setFormData({ firstName: e.target.value })}
+                className="h-14 bg-card border-foreground/10 rounded-xl text-foreground placeholder:text-foreground/20 focus:border-primary focus-visible:ring-primary/30" />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="complete-last-name" className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("register.lastNameLabel")}</Label>
+              <Input id="complete-last-name" autoComplete="family-name" placeholder={t("register.lastNamePlaceholder")} value={formData.lastName}
+                onChange={(e) => setFormData({ lastName: e.target.value })}
+                className="h-14 bg-card border-foreground/10 rounded-xl text-foreground placeholder:text-foreground/20 focus:border-primary focus-visible:ring-primary/30" />
+            </div>
+            <p className="sm:col-span-2 -mt-2 text-[11px] text-foreground/40">{t("completeProfile.namePrivate")}</p>
           </div>
         )}
         <div className="space-y-2">
           <Label className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("register.pseudoLabel")}</Label>
           <Input
-            autoFocus
+            autoFocus={!askName}
             placeholder={t("register.pseudoPlaceholder")}
             value={formData.pseudo}
             onChange={(e) => { setFormData({ pseudo: e.target.value }); setPseudoTaken(false); }}

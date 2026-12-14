@@ -46,6 +46,7 @@ function PendingContent() {
     let cancelled = false;
     let timer: ReturnType<typeof setInterval> | undefined;
     let reported = false;
+    let completionChecked = false;
 
     const check = async () => {
       const { data: { session } } = await db.auth.getSession();
@@ -61,6 +62,21 @@ function PendingContent() {
       }
       setStatusError(false);
       const status = data?.status as AccountStatus | undefined;
+      // Inscription inachevée (fiche absente, informations, selfie ou charte manquants) :
+      // on la termine plutôt que d'attendre une validation impossible. Même règle
+      // que la page de complétion (needsCompletion), donc pas d'aller-retour.
+      if (!completionChecked && (!status || status === "pending")) {
+        completionChecked = true;
+        try {
+          const res = await fetch("/api/auth/registration-completion", { headers: { Authorization: `Bearer ${session.access_token}` }, cache: "no-store" });
+          const state = res.ok ? await res.json() : null;
+          if (!cancelled && state?.needsCompletion === true) {
+            stop();
+            router.replace("/onboarding/complete-registration");
+            return;
+          }
+        } catch { /* la page d'attente reste utilisable */ }
+      }
       if (cancelled || !status || status === "pending") return;
       stop();
       if (status === "approved") {

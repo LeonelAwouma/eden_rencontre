@@ -17,6 +17,7 @@ const w = vi.hoisted(() => ({
   authUserId: "u1",
   authUsers: {} as Record<string, string | null>,
   getUserErr: false,
+  charter: null as Row,
 }));
 
 vi.mock("@/lib/api-auth", () => ({ clientIp: () => "1.2.3.4" }));
@@ -59,8 +60,8 @@ vi.mock("@/lib/supabase-admin", () => ({
         maybeSingle: async () => (byPhone
           ? { data: w.phoneProfile, error: w.phoneError }
           : {
-            data: table === "profiles" ? w.profile : w.coach,
-            error: table === "profiles" ? w.profileError : w.coachError,
+            data: table === "profiles" ? w.profile : table === "charter_acceptances" ? w.charter : w.coach,
+            error: table === "profiles" ? w.profileError : table === "charter_acceptances" ? null : w.coachError,
           }),
         then: (res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(res),
       });
@@ -91,6 +92,7 @@ beforeEach(() => {
   w.authUserId = "u1";
   w.authUsers = {};
   w.getUserErr = false;
+  w.charter = null;
 });
 
 const loginWith = (identifier: string) =>
@@ -338,6 +340,63 @@ describe("POST /api/auth/login", () => {
     const res = await POST(login());
     expect(res.status).toBe(403);
     expect((await res.json()).error).toBe("pending");
+  });
+
+  // Fiche complète : tout ce que demande l'inscription (règles : registration-completion.ts).
+  const FULL = {
+    name: "Awa Mballa", first_name: "Awa", last_name: "Mballa", pseudo: "Awa", gender: "femme",
+    birth_date: "1995-11-03", civil_status: "Célibataire", country: "Cameroun", city: "Douala",
+    phone: "+237690123456", profile_photos: ["f/photo-1.jpg"], selfie_url: "f/selfie-1.jpg",
+    email: "a@x.fr", account_type: "member",
+  };
+
+  test("compte Auth sans fiche profiles : 403 pending + needsCompletion, session serveur fermée", async () => {
+    w.profile = null;
+    const { POST } = await import("./route");
+    const res = await POST(login());
+    const body = await res.json();
+    expect(res.status).toBe(403);
+    expect(body.error).toBe("pending");
+    expect(body.needsCompletion).toBe(true);
+    expect(w.signOuts).toBe(1);
+  });
+
+  test("en attente avec informations manquantes : needsCompletion", async () => {
+    w.profile = { ...FULL, status: "pending", phone: null, civil_status: null };
+    w.charter = { user_id: "u1" };
+    const { POST } = await import("./route");
+    expect((await (await POST(login())).json()).needsCompletion).toBe(true);
+  });
+
+  test("en attente sans charte acceptée : needsCompletion", async () => {
+    w.profile = { ...FULL, status: "pending" };
+    const { POST } = await import("./route");
+    expect((await (await POST(login())).json()).needsCompletion).toBe(true);
+  });
+
+  test("en attente et inscription complète : page d'attente habituelle (needsCompletion false)", async () => {
+    w.profile = { ...FULL, status: "pending" };
+    w.charter = { user_id: "u1" };
+    const { POST } = await import("./route");
+    const res = await POST(login());
+    expect(res.status).toBe(403);
+    expect((await res.json()).needsCompletion).toBe(false);
+  });
+
+  test("rejeté ou suspendu, même incomplet : refus inchangé, jamais de complétion", async () => {
+    const { POST } = await import("./route");
+    for (const status of ["rejected", "suspended"]) {
+      w.profile = { status, name: "M", email: "a@x.fr", account_type: "member" };
+      const body = await (await POST(login())).json();
+      expect(body.error).toBe(status);
+      expect(body.needsCompletion).toBeUndefined();
+    }
+  });
+
+  test("membre approuvé au profil incomplet : connexion normale (MemberGate gère la suite)", async () => {
+    w.profile = { status: "approved", name: "M", email: "a@x.fr", account_type: "member" };
+    const { POST } = await import("./route");
+    expect((await POST(login())).status).toBe(200);
   });
 
   test("statut inattendu : refusé (aucune connexion par défaut)", async () => {

@@ -1,5 +1,31 @@
 import { describe, test, expect } from "vitest";
-import { isRealBirthDateIso, isAdultBirthDate, isRegistrationComplete, MIN_REGISTRATION_AGE } from "./registration-rules";
+import { isRealBirthDateIso, isAdultBirthDate, isRegistrationComplete, missingProfileDetails, MIN_REGISTRATION_AGE } from "./registration-rules";
+
+describe("missingProfileDetails (fenêtre « Complétez votre profil »)", () => {
+  const full = { birth_date: "1993-01-13", civil_status: "Célibataire", marriage_vision: ["priere"] };
+
+  test("profil complet avec photo : rien à demander", () => {
+    expect(missingProfileDetails(full, true)).toEqual([]);
+  });
+
+  test("compte créé par l'admin sans situation, valeurs ni photo", () => {
+    expect(missingProfileDetails({ birth_date: "1993-01-13", civil_status: null, marriage_vision: null }, false))
+      .toEqual(["civilStatus", "marriageVision", "photo"]);
+  });
+
+  test("valeurs vides, situation blanche et date illisible comptent comme manquantes", () => {
+    expect(missingProfileDetails({ birth_date: "13/01/1993", civil_status: "  ", marriage_vision: [] }, true))
+      .toEqual(["birthDate", "civilStatus", "marriageVision"]);
+  });
+
+  test("date renvoyée avec l'heure : acceptée", () => {
+    expect(missingProfileDetails({ ...full, birth_date: "1993-01-13T00:00:00" }, true)).toEqual([]);
+  });
+
+  test("profil absent : tout est demandé", () => {
+    expect(missingProfileDetails(null, false)).toEqual(["birthDate", "civilStatus", "marriageVision", "photo"]);
+  });
+});
 
 describe("isRealBirthDateIso", () => {
   test("accepts a real calendar date", () => {

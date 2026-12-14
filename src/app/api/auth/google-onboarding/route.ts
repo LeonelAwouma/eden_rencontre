@@ -10,8 +10,32 @@ import { captureReferral, REFERRAL_COOKIE } from "@/lib/referrals";
 import { refuseCoachSession } from "@/lib/coach/guard";
 import { publicCityLabel } from "@/lib/geo/public-label";
 import { saveMemberLocation } from "@/lib/geo/member-location-server";
+import { nextAfterCompletion } from "@/lib/registration-completion";
 
 export const maxDuration = 60;
+
+/**
+ * POST /api/auth/google-onboarding — finalisation de l'inscription d'un compte
+ * DÉJÀ authentifié, quel que soit son fournisseur : Google, mais aussi un compte
+ * e-mail/mot de passe sans fiche ou à la fiche incomplète (parcours
+ * /onboarding/complete-registration, règles : src/lib/registration-completion.ts).
+ *
+ * Sécurité :
+ *  - identité lue uniquement dans le jeton (en-tête Bearer ou cookie de session),
+ *    jamais dans le corps : un `user_id` envoyé est ignoré ;
+ *  - aucun compte Auth créé : la fiche `profiles` porte l'id du jeton ;
+ *  - coach refusé ; compte rejeté ou suspendu refusé (décision de l'admin) ;
+ *  - statut conservé (jamais `approved` attribué ici ; `pending` pour une fiche créée) ;
+ *  - idempotente : rejouer l'envoi met à jour la même fiche, sans rien dupliquer ;
+ *  - n'écrase jamais une information existante par une valeur vide (photos, selfie,
+ *    avatar, valeurs, téléphone, nom).
+ */
+const cleanText = (v: unknown, max: number): string | null => {
+  if (typeof v !== "string") return null;
+  const s = v.trim().replace(/\s+/g, " ");
+  return s.length >= 1 && s.length <= max && !/[<>"]/.test(s) ? s : null;
+};
+const filled = (v: unknown) => typeof v === "string" && v.trim().length > 0;
 
 export async function POST(request: NextRequest) {
   try {
@@ -31,55 +55,6 @@ export async function POST(request: NextRequest) {
       charterAcceptFull,
       phone,
     } = body;
-
-    // Numéro de téléphone au format international (+237…), obligatoire.
-    if (!isValidE164(phone)) {
-      return NextResponse.json({ error: "Numéro de téléphone invalide." }, { status: 400 });
-    }
-
-    // Photos et selfie : déposés par le navigateur dans le stockage privé
-    // (src/lib/registration-media.ts). Aucune comparaison automatique :
-    // le compte est enregistré « selfie à comparer » et l'admin compare lui-même
-    // le selfie aux photos depuis la fiche du membre (SelfieCheckPanel).
-    const registration = readRegistrationSelfie(body);
-
-    // Pseudonyme public (le vrai nom Google reste réservé à l'admin)
-    const cleanPseudo = typeof pseudo === "string" ? pseudo.trim() : "";
-    if (cleanPseudo.length < 2 || cleanPseudo.length > 30 || /[<>"]/.test(cleanPseudo)) {
-      return NextResponse.json(
-        { error: "Le pseudonyme doit contenir entre 2 et 30 caractères." },
-        { status: 400 }
-      );
-    }
-
-    // Validate required fields
-    if (!gender || !birthDate || !civilStatus || !region || !country || !city) {
-      return NextResponse.json(
-        { error: "Veuillez remplir tous les champs obligatoires." },
-        { status: 400 }
-      );
-    }
-
-    // Ville détaillée → member_locations seulement. profiles.city et user_metadata.city ne reçoivent que
-    // l'étiquette publique conforme au consentement d'affichage (« none » par défaut).
-    const regLocation: Record<string, unknown> =
-      body.location && typeof body.location === "object" ? (body.location as Record<string, unknown>) : {};
-    // La ville est toujours affichée sur le profil (aucun réglage d'affichage).
-    const regDisplayLevel = "city" as const;
-    const publicCity = publicCityLabel(typeof city === "string" ? city : null, regDisplayLevel);
-
-    // Validate age (minimum 18) — et une date bien formée (AAAA-MM-JJ)
-    if (!isAdultBirthDate(birthDate)) {
-      return NextResponse.json(
-        { error: "Vous devez avoir au moins 18 ans pour rejoindre Garden of Alliance." },
-        { status: 400 }
-      );
-    }
-    const cleanGender = normalizeGender(gender);
-    if (!cleanGender) {
-      return NextResponse.json({ error: "Veuillez indiquer si vous êtes un homme ou une femme." }, { status: 400 });
-    }
-    const cleanMarriageVision = Array.isArray(marriageVision) ? marriageVision.filter((v) => typeof v === "string") : [];
 
     // Get the authenticated user from the Authorization header or cookie
     const db = getSupabaseAdmin();
@@ -158,6 +133,95 @@ export async function POST(request: NextRequest) {
     const coachRefusal = await refuseCoachSession(db, userId);
     if (coachRefusal) return coachRefusal;
 
+    // Fiche existante : décide du statut, des champs obligatoires et de ce qu'on n'écrase pas.
+    const { data: existingProfile, error: existingError } = await db.from("profiles")
+      .select("status, name, first_name, last_name, profile_photos, selfie_url, avatar_url, marriage_vision, gender, country, city")
+      .eq("id", userId).maybeSingle();
+    if (existingError) {
+      await reportRegistrationFailure("google_profile_save", existingError.message, { userId, flow: "google" });
+      return NextResponse.json({ error: "Vérification du compte impossible. Réessayez dans un instant." }, { status: 503 });
+    }
+    const existing = (existingProfile ?? null) as Record<string, unknown> | null;
+    const currentStatus = typeof existing?.status === "string" ? existing.status : undefined;
+    // Décision de l'admin : un compte refusé ou suspendu ne la contourne pas en « complétant » son profil.
+    if (currentStatus === "rejected" || currentStatus === "suspended") {
+      return NextResponse.json({ error: currentStatus, code: currentStatus }, { status: 403 });
+    }
+    let existingPhone: string | null = null;
+    {
+      const { data: phoneRow, error: phoneReadError } = await db.from("profiles").select("phone").eq("id", userId).maybeSingle();
+      existingPhone = phoneReadError ? null : ((phoneRow as { phone?: string | null } | null)?.phone ?? null);
+    }
+
+    // Numéro au format international (+237…) : obligatoire s'il n'est pas déjà connu.
+    const cleanPhone = isValidE164(phone) ? phone : null;
+    if (phone !== undefined && phone !== null && phone !== "" && !cleanPhone) {
+      return NextResponse.json({ error: "Numéro de téléphone invalide." }, { status: 400 });
+    }
+    if (!cleanPhone && !existingPhone) {
+      return NextResponse.json({ error: "Numéro de téléphone invalide." }, { status: 400 });
+    }
+
+    // Photos et selfie : déposés par le navigateur dans le stockage privé
+    // (src/lib/registration-media.ts). Aucune comparaison automatique :
+    // le compte est enregistré « selfie à comparer » et l'admin compare lui-même
+    // le selfie aux photos depuis la fiche du membre (SelfieCheckPanel).
+    const registration = readRegistrationSelfie(body);
+
+    // Pseudonyme public (le vrai nom Google reste réservé à l'admin)
+    const cleanPseudo = typeof pseudo === "string" ? pseudo.trim() : "";
+    if (cleanPseudo.length < 2 || cleanPseudo.length > 30 || /[<>"]/.test(cleanPseudo)) {
+      return NextResponse.json(
+        { error: "Le pseudonyme doit contenir entre 2 et 30 caractères." },
+        { status: 400 }
+      );
+    }
+
+    // Prénom et nom : demandés seulement si le compte n'a encore aucun nom.
+    const firstName = cleanText(body.firstName, 60);
+    const lastName = cleanText(body.lastName, 60);
+    const hasName = filled(existing?.name) || filled(existing?.first_name) || filled(existing?.last_name);
+    if (!hasName && (!firstName || !lastName)) {
+      return NextResponse.json({ error: "Veuillez indiquer votre prénom et votre nom." }, { status: 400 });
+    }
+
+    // Validate required fields
+    if (!gender || !birthDate || !civilStatus || !region || !country || !city) {
+      return NextResponse.json(
+        { error: "Veuillez remplir tous les champs obligatoires." },
+        { status: 400 }
+      );
+    }
+
+    // Ville détaillée → member_locations seulement. profiles.city et user_metadata.city ne reçoivent que
+    // l'étiquette publique conforme au consentement d'affichage (« none » par défaut).
+    const regLocation: Record<string, unknown> =
+      body.location && typeof body.location === "object" ? (body.location as Record<string, unknown>) : {};
+    // La ville est toujours affichée sur le profil (aucun réglage d'affichage).
+    const regDisplayLevel = "city" as const;
+    const publicCity = publicCityLabel(typeof city === "string" ? city : null, regDisplayLevel);
+
+    // Validate age (minimum 18) — et une date bien formée (AAAA-MM-JJ)
+    if (!isAdultBirthDate(birthDate)) {
+      return NextResponse.json(
+        { error: "Vous devez avoir au moins 18 ans pour rejoindre Garden of Alliance." },
+        { status: 400 }
+      );
+    }
+    const cleanGender = normalizeGender(gender);
+    if (!cleanGender) {
+      return NextResponse.json({ error: "Veuillez indiquer si vous êtes un homme ou une femme." }, { status: 400 });
+    }
+    const cleanMarriageVision = Array.isArray(marriageVision) ? marriageVision.filter((v) => typeof v === "string") : [];
+
+    // Un numéro = un profil (index profiles_phone_unique_idx) : alerte claire au lieu d'un échec silencieux.
+    if (cleanPhone && cleanPhone !== existingPhone) {
+      const { data: phoneConflict } = await db.from("profiles").select("id").eq("phone", cleanPhone).neq("id", userId).limit(1).maybeSingle();
+      if (phoneConflict) {
+        return NextResponse.json({ error: "Un compte existe déjà avec ce numéro de téléphone.", code: "phone_taken" }, { status: 409 });
+      }
+    }
+
     // Unicité du pseudonyme (insensible à la casse), en excluant le compte de
     // l'appelant lui-même (userId résolu ci-dessus depuis sa propre session,
     // jamais depuis un champ du corps de la requête) : un membre qui reprend une
@@ -193,15 +257,18 @@ export async function POST(request: NextRequest) {
       );
     }
 
-    // Un compte déjà traité par l'admin (approuvé, refusé, suspendu) garde son
-    // statut : compléter son profil ne doit ni le rétrograder, ni le rouvrir.
-    const { data: existingProfile } = await db.from("profiles").select("status").eq("id", userId).maybeSingle();
-    const currentStatus = existingProfile?.status as string | undefined;
-    const status = currentStatus && currentStatus !== "pending" ? currentStatus : "pending";
+    // Un compte déjà traité par l'admin (approuvé) garde son statut : compléter son
+    // profil ne doit pas le rétrograder. Une fiche créée ici naît « en attente ».
+    // Jamais « approved » attribué par cette route.
+    const status = currentStatus || "pending";
+    // Profil de base (genre/pays/ville) qui devient complet maintenant : seul cas où
+    // l'e-mail « inscription reçue » part (un renvoi du formulaire n'en renvoie pas).
+    const baseWasComplete = !!existing && filled(existing.gender) && filled(existing.country) && filled(existing.city);
 
     // Update the profile with the collected information
     // Note: discovery_source is stored in auth metadata only (column may not exist in profiles table)
     // onboarding_completed n'est PAS touché : il concerne le questionnaire, rempli ensuite.
+    // Rien n'est écrasé par du vide : photos, selfie, avatar et valeurs ne s'écrivent que s'ils sont fournis.
     const profileData: Record<string, any> = {
       pseudo: cleanPseudo,
       gender: cleanGender,
@@ -210,36 +277,58 @@ export async function POST(request: NextRequest) {
       region: region,
       country: country,
       city: publicCity,
-      marriage_vision: cleanMarriageVision,
       status,
-      selfie_verified: false,
-      selfie_verification_score: 0,
-      selfie_url: registration.selfieRef,
-      profile_photos: registration.photoRefs,
+      ...(cleanMarriageVision.length > 0 ? { marriage_vision: cleanMarriageVision } : {}),
+      // Nouveau selfie : verdict de comparaison remis à zéro (l'admin le compare à nouveau).
+      ...(registration.selfieRef ? { selfie_url: registration.selfieRef, selfie_verified: false, selfie_verification_score: 0 } : {}),
+      ...(registration.photoRefs.length > 0 ? { profile_photos: registration.photoRefs } : {}),
       ...(chosenAvatarUrl ? { avatar_url: chosenAvatarUrl } : {}),
+      ...(firstName ? { first_name: firstName } : {}),
+      ...(lastName ? { last_name: lastName } : {}),
+      ...(firstName && lastName ? { name: `${firstName} ${lastName}` } : {}),
       updated_at: new Date().toISOString(),
     };
 
     // Pas de ligne dans profiles (déclencheur absent lors de la création du
-    // compte Google, ou profil supprimé) : un `update` ne toucherait aucune
-    // ligne SANS renvoyer d'erreur, et l'inscription semblerait réussie alors
-    // que rien n'est enregistré. On crée donc la ligne explicitement.
-    let profileError;
-    if (existingProfile) {
+    // compte, ou profil supprimé) : un `update` ne toucherait aucune ligne SANS
+    // renvoyer d'erreur, et l'inscription semblerait réussie alors que rien
+    // n'est enregistré. On crée donc la ligne explicitement, avec l'id du jeton.
+    let profileError: { code?: string; message: string } | null = null;
+    const updateExisting = async () => {
       ({ error: profileError } = await db.from("profiles").update(profileData).eq("id", userId));
+    };
+    if (existing) {
+      await updateExisting();
     } else {
       const { data: { user: authUser } } = await db.auth.admin.getUserById(userId);
       const meta = authUser?.user_metadata || {};
       const authEmail = authUser?.email || null;
       ({ error: profileError } = await db.from("profiles").insert({
+        selfie_verified: false,
+        selfie_verification_score: 0,
+        profile_photos: [],
         ...profileData,
         id: userId,
         email: authEmail,
-        name: meta.name || meta.full_name || (authEmail ? authEmail.split("@")[0] : cleanPseudo),
+        name: profileData.name || meta.name || meta.full_name || (authEmail ? authEmail.split("@")[0] : cleanPseudo),
         avatar_url: chosenAvatarUrl || meta.avatar_url || meta.picture || null,
         onboarding_completed: false,
         created_at: new Date().toISOString(),
       }));
+      // Envoi rejoué en même temps (double clic, deux onglets) : la fiche vient d'être
+      // créée par l'autre requête. On la met à jour au lieu d'échouer — idempotent.
+      const pe = profileError as { code?: string; message: string } | null;
+      if (pe?.code === "23505" && /pkey|profiles_pkey|\bid\b/i.test(pe.message)) await updateExisting();
+    }
+
+    // Téléphone : colonne profiles.phone (20261002_profiles_phone.sql), écrite à part pour qu'une
+    // base sans la colonne ne bloque pas l'inscription. Unicité déjà vérifiée plus haut.
+    if (!profileError && cleanPhone && cleanPhone !== existingPhone) {
+      const { error: phoneError } = await db.from("profiles").update({ phone: cleanPhone }).eq("id", userId);
+      if (phoneError?.code === "23505") {
+        return NextResponse.json({ error: "Un compte existe déjà avec ce numéro de téléphone.", code: "phone_taken" }, { status: 409 });
+      }
+      if (phoneError) console.warn("[inscription] téléphone non enregistré:", phoneError.message);
     }
 
     if (profileError) {
@@ -267,12 +356,6 @@ export async function POST(request: NextRequest) {
       if (!loc.ok) console.error("[Google Onboarding] localisation non enregistrée:", loc.error);
     } catch (locErr) {
       console.error("[Google Onboarding] localisation non enregistrée:", locErr);
-    }
-
-    // Téléphone : colonne profiles.phone (20261002_profiles_phone.sql). Sans elle, l'inscription continue.
-    {
-      const { error: phoneError } = await db.from("profiles").update({ phone }).eq("id", userId);
-      if (phoneError) console.warn("[inscription] téléphone non enregistré:", phoneError.message);
     }
 
     // Capture du parrainage — appel de secours (défense en profondeur) : la
@@ -312,7 +395,7 @@ export async function POST(request: NextRequest) {
 
     // Send confirmation email (« inscription reçue ») — seulement pour un compte en attente de validation.
     // Après la réponse : le membre n'attend pas le serveur d'e-mail.
-    if (status === "pending") after(async () => {
+    if (status === "pending" && !baseWasComplete) after(async () => {
       try {
         const { data: { user: authUser } } = await db.auth.admin.getUserById(verifiedUserId);
         const userEmail = authUser?.email || "";
@@ -345,6 +428,7 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({
       ok: true,
       status,
+      next: nextAfterCompletion(status),
       message: "Profil complété avec succès.",
     });
   } catch (error) {

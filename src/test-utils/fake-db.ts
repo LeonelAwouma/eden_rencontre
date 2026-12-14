@@ -9,7 +9,7 @@ export interface DbError { code?: string; message: string }
 
 export interface QueryLog {
   table: string;
-  op: "select" | "insert" | "update" | "delete";
+  op: "select" | "insert" | "update" | "delete" | "upsert";
   columns: string;
   filters: [string, string, unknown][];
 }
@@ -28,6 +28,8 @@ export interface FakeWorld {
   validTokens?: string[];
   /** Valeurs par défaut de la base (ex. `published_at: null`) fusionnées sous le contenu d'un insert, par table. */
   insertDefaults?: Record<string, Record<string, unknown>>;
+  /** Comptes Auth connus de `auth.admin.getUserById` (sinon : `user` s'il a le bon id). */
+  authUsers?: Record<string, { id: string; email: string | null; user_metadata?: Row; app_metadata?: Row }>;
 }
 
 export const newWorld = (): FakeWorld => ({ tables: {}, user: null, log: [], rpcCalls: [], authAdminCalls: [] });
@@ -58,6 +60,11 @@ export function createFakeDb(world: FakeWorld) {
         signOut: async () => { world.authAdminCalls?.push("signOut"); return { error: null }; },
         updateUserById: async () => { world.authAdminCalls?.push("updateUserById"); return { error: null }; },
         deleteUser: async () => { world.authAdminCalls?.push("deleteUser"); return { error: null }; },
+        createUser: async () => { world.authAdminCalls?.push("createUser"); return { data: { user: null }, error: { message: "createUser non simulé" } }; },
+        getUserById: async (id: string) => {
+          const u = world.authUsers?.[id] ?? (world.user?.id === id ? { ...world.user, user_metadata: {}, app_metadata: {} } : null);
+          return { data: { user: u }, error: null };
+        },
       },
     },
     rpc: async (fn: string, args: Record<string, unknown>) => {
@@ -76,6 +83,7 @@ export function createFakeDb(world: FakeWorld) {
       const orders: Order[] = [];
       let single = false;
       let returning: string | null = null; // colonnes demandées par .select() APRÈS un insert / update
+      let onConflict = "id";
 
       const q: Record<string, unknown> = {};
       const exec = () => {
@@ -109,6 +117,11 @@ export function createFakeDb(world: FakeWorld) {
           if (kind === "in") return Array.isArray(val) && val.includes(r[col]);
           if (kind === "is") return (r[col] ?? null) === val;
           if (kind === "or") return matchesOrClause(r, col);
+          if (kind === "ilike") {
+            // Motif SQL : % = n'importe quoi ; sans %, égalité insensible à la casse.
+            const re = new RegExp(`^${String(val).split("%").map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`, "i");
+            return typeof r[col] === "string" && re.test(r[col] as string);
+          }
           return true;
         });
 
@@ -124,6 +137,11 @@ export function createFakeDb(world: FakeWorld) {
             const out = projectCols(returning, row);
             return { data: single ? out : [out], error: null, count: null };
           }
+          return { data: null, error: null, count: null };
+        }
+        if (op === "upsert") {
+          const hit = all.find((r) => r[onConflict] === payload[onConflict]);
+          if (hit) Object.assign(hit, payload); else all.push({ ...payload });
           return { data: null, error: null, count: null };
         }
         if (op === "update") {
@@ -166,6 +184,8 @@ export function createFakeDb(world: FakeWorld) {
           return q;
         },
         insert: (p: Row) => { op = "insert"; payload = p; return q; },
+        upsert: (p: Row, o?: { onConflict?: string }) => { op = "upsert"; payload = p; onConflict = o?.onConflict ?? "id"; return q; },
+        ilike: (c: string, v: unknown) => { filters.push(["ilike", c, v]); return q; },
         update: (p: Row) => { op = "update"; payload = p; return q; },
         delete: () => { op = "delete"; return q; },
         eq: (c: string, v: unknown) => { filters.push(["eq", c, v]); return q; },

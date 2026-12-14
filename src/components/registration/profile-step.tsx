@@ -14,7 +14,7 @@ import { BirthDateInput } from "@/components/registration/birth-date-input";
 import { CountryCityInline } from "@/components/geo/country-city-inline";
 import { isCityFilled } from "@/lib/geo/city-suggestions";
 import { EDEN_SOLID_BUTTON } from "@/components/garden/button-styles";
-import type { RegistrationFormData, RegistrationMode } from "@/components/registration/types";
+import { ALL_PROFILE_STEP_FIELDS, type ProfileStepField, type RegistrationFormData, type RegistrationMode } from "@/components/registration/types";
 
 const CIVIL_STATUS_KEYS = ["register.single", "register.widowed", "register.divorced"] as const;
 
@@ -31,14 +31,18 @@ export function RegistrationProfileStep({
   setFormData,
   onContinue,
   onBack,
+  fields = ALL_PROFILE_STEP_FIELDS,
 }: {
   mode: RegistrationMode;
   formData: Pick<RegistrationFormData, "firstName" | "lastName" | "gender" | "birthDate" | "civilStatus" | "country" | "city" | "location" | "phoneIso" | "phoneLocal">;
   setFormData: (patch: Partial<RegistrationFormData>) => void;
   onContinue: () => void;
   onBack: () => void;
+  /** Blocs affichés (tous par défaut). Les blocs masqués gardent leur valeur déjà connue. */
+  fields?: ProfileStepField[];
 }) {
   const { t } = useI18n();
+  const show = (f: ProfileStepField) => fields.includes(f);
 
   const age = ageFromBirthDate(formData.birthDate);
   const ageValid = age !== null && age >= MIN_AGE;
@@ -55,7 +59,7 @@ export function RegistrationProfileStep({
   const [phoneTaken, setPhoneTaken] = useState(false);
   useEffect(() => {
     setPhoneTaken(false);
-    if (!phoneE164 || mode !== "classic") return;
+    if (!phoneE164 || mode === "google" || !show("phone")) return;
     let cancelled = false;
     const timer = setTimeout(async () => {
       try {
@@ -70,18 +74,20 @@ export function RegistrationProfileStep({
       } catch { /* la soumission tranchera */ }
     }, 500);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [phoneE164, mode]);
+    // Clé texte : un tableau `fields` recréé à chaque rendu ne relance pas la vérification.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phoneE164, mode, fields.join(",")]);
 
   // Ce qui manque encore, dans l'ordre de l'écran : affiché sous le bouton quand il est grisé.
   const missing: string[] = [];
-  if (mode !== "google" && !(formData.firstName.trim() && formData.lastName.trim())) missing.push(t("register.missing.name"));
-  if (!formData.gender) missing.push(t("register.missing.gender"));
-  if (!ageValid) missing.push(t("register.missing.birthDate"));
-  if (!formData.civilStatus) missing.push(t("register.missing.civilStatus"));
-  if (!formData.country) missing.push(t("register.missing.country"));
+  if (mode === "classic" && !(formData.firstName.trim() && formData.lastName.trim())) missing.push(t("register.missing.name"));
+  if (show("gender") && !formData.gender) missing.push(t("register.missing.gender"));
+  if (show("birthDate") && !ageValid) missing.push(t("register.missing.birthDate"));
+  if (show("civilStatus") && !formData.civilStatus) missing.push(t("register.missing.civilStatus"));
+  if (show("location") && !formData.country) missing.push(t("register.missing.country"));
   // La ville tapée suffit (2 caractères utiles) : aucune suggestion à cliquer.
-  if (!isCityFilled(formData.city)) missing.push(t("register.missing.city"));
-  if (!phoneValid || phoneTaken) missing.push(t("register.missing.phone"));
+  if (show("location") && !isCityFilled(formData.city)) missing.push(t("register.missing.city"));
+  if (show("phone") && (!phoneValid || phoneTaken)) missing.push(t("register.missing.phone"));
   const canContinue = missing.length === 0;
 
   return (
@@ -110,6 +116,7 @@ export function RegistrationProfileStep({
         </div>
       )}
 
+      {show("gender") && (
       <div className="space-y-2">
         <Label className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("registrationV2.genderLabel")}</Label>
         <div className="grid grid-cols-2 gap-3">
@@ -135,9 +142,11 @@ export function RegistrationProfileStep({
           </button>
         </div>
       </div>
+      )}
 
-      <BirthDateInput valueIso={formData.birthDate} onChangeIso={(birthDate) => setFormData({ birthDate })} />
+      {show("birthDate") && <BirthDateInput valueIso={formData.birthDate} onChangeIso={(birthDate) => setFormData({ birthDate })} />}
 
+      {show("civilStatus") && (
       <div className="space-y-2">
         <Label className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("registrationV2.civilStatusLabel")}</Label>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -159,7 +168,9 @@ export function RegistrationProfileStep({
           })}
         </div>
       </div>
+      )}
 
+      {show("location") && (
       <div className="space-y-2">
         <Label className="text-xs font-bold uppercase tracking-widest text-foreground/60">{t("registrationV2.locationLabel")}</Label>
         <CountryCityInline
@@ -172,14 +183,17 @@ export function RegistrationProfileStep({
           onChangeLocation={(location) => setFormData({ location })}
         />
       </div>
+      )}
 
+      {show("phone") && (
       <PhoneInput
         iso={formData.phoneIso}
         local={formData.phoneLocal}
         onIso={(phoneIso) => setFormData({ phoneIso })}
         onLocal={(phoneLocal) => setFormData({ phoneLocal })}
       />
-      {phoneTaken && (
+      )}
+      {show("phone") && phoneTaken && (
         <p role="alert" className="-mt-4 text-sm text-destructive">{t("register.phoneTaken")}</p>
       )}
 
